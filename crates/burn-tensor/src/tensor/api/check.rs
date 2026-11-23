@@ -463,6 +463,34 @@ impl TensorCheck {
         check
     }
 
+    pub(crate) fn quantize_dynamic(
+        shape: &Shape,
+        scheme: &crate::quantization::QuantScheme,
+    ) -> Self {
+        let Some(block) = scheme.block_size() else {
+            return Self::Ok;
+        };
+        if block.as_slice().len() > shape.rank() {
+            return Self::Ok.register(
+                "QuantizeDynamic",
+                TensorError::new(format!(
+                    "Block {block:?} has more dimensions than tensor shape {shape:?}."
+                )),
+            );
+        }
+        if shape
+            .iter()
+            .rev()
+            .zip(block.as_slice().iter().rev())
+            .any(|(&size, &extent)| extent == 0 || !size.is_multiple_of(extent as usize))
+        {
+            return Self::Ok.register("QuantizeDynamic", TensorError::new(format!(
+                "Tensor shape {shape:?} must be evenly divisible by nonzero block extents {block:?}."
+            )));
+        }
+        Self::Ok
+    }
+
     /// Checks that an operation which doesn't support quantized inputs isn't given one.
     pub(crate) fn quantized_unsupported(ops: &str, dtype: DType) -> Self {
         let mut check = Self::Ok;
@@ -1916,6 +1944,28 @@ where
 mod tests {
     use super::*;
     use macros::check;
+
+    #[test]
+    fn dynamic_quantization_requires_complete_nonzero_blocks() {
+        use crate::quantization::{QuantScheme, ScaleDtype};
+        let shape = Shape::from([2, 32]);
+        for block in [vec![3, 32], vec![0], vec![2, 2, 32]] {
+            let scheme = QuantScheme::default().per_block(block, ScaleDtype::F32);
+            assert!(matches!(
+                TensorCheck::quantize_dynamic(&shape, &scheme),
+                TensorCheck::Failed(_)
+            ));
+        }
+        let scheme = QuantScheme::default().per_block([32], ScaleDtype::F32);
+        assert!(matches!(
+            TensorCheck::quantize_dynamic(&shape, &scheme),
+            TensorCheck::Ok
+        ));
+        assert!(matches!(
+            TensorCheck::quantize_dynamic(&Shape::from([0, 32]), &scheme),
+            TensorCheck::Ok
+        ));
+    }
 
     #[test]
     #[should_panic(expected = "range that exceeds the current tensor")]

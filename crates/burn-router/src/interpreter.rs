@@ -1539,6 +1539,9 @@ impl<B: BackendIr> TensorInterpreter<B> {
                     let output = B::quantize(tensor, &desc.scheme, qparams);
                     handles.register_quantized_tensor::<B>(&desc.out.id, output);
                 }
+                FloatOperationIr::QuantizeDynamic(desc) => {
+                    execute_dynamic_quantize::<B>(handles, desc)
+                }
                 FloatOperationIr::Dequantize(desc) => {
                     let tensor = handles.get_quantized_tensor::<B>(&desc.input);
 
@@ -2731,6 +2734,18 @@ impl<B: Backend> ReadBatch<B> {
         }
         Ok(data)
     }
+}
+
+fn execute_dynamic_quantize<B: BackendIr>(
+    handles: &mut HandleContainer<B::Handle>,
+    desc: &burn_ir::UnaryOpIr,
+) {
+    let DType::QFloat(scheme) = desc.out.dtype else {
+        unreachable!("dynamic quantization requires a quantized output")
+    };
+    let tensor = handles.get_float_tensor::<B>(&desc.input);
+    let output = B::quantize_dynamic(tensor, &scheme);
+    handles.register_quantized_tensor::<B>(&desc.out.id, output);
 }
 
 #[cfg(test)]

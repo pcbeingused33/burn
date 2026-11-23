@@ -11,7 +11,11 @@ impl StorageOptimizerStateMapper {
     }
 }
 impl OptimizerStateMapper for StorageOptimizerStateMapper {
-    fn map<const D: usize>(&mut self, tensor: Tensor<D>, _name: &str) -> Tensor<D> {
+    fn map<const D: usize>(
+        &mut self,
+        tensor: Tensor<D>,
+        _path: &crate::StatePath<'_>,
+    ) -> Tensor<D> {
         match self.storage {
             OptimizerStateStorage::Float(dtype) => tensor.cast(dtype),
             OptimizerStateStorage::Quantized(scheme) => tensor.quantize_dynamic(&scheme),

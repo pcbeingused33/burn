@@ -335,6 +335,7 @@ impl<'a> OpClass<'a> {
                     .collect(),
                 outputs: [&desc.out].into_iter().collect(),
             },
+            FloatOperationIr::QuantizeDynamic(_) => Self::Gathered,
         }
     }
 

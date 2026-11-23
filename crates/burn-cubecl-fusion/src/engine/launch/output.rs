@@ -188,6 +188,8 @@ impl<'a> OutputPlanner<'a> {
             }
         }
 
+        self.quantized_outputs(client, device, context, plan);
+
         for (handle, global) in self.handles.into_iter().zip(self.globals) {
             plan.handle_outputs.push(handle.unwrap());
             plan.global_outputs.push(global.unwrap());
@@ -236,6 +238,40 @@ impl<'a> OutputPlanner<'a> {
             if let Some(tensor_global) = context.tensors.get(id) {
                 context.handles.remove_handle(tensor_global.id);
             }
+        }
+    }
+
+    fn quantized_outputs(
+        &mut self,
+        client: &Client,
+        device: &cubecl::Device,
+        context: &mut Context<CubeFusionHandle>,
+        plan: &mut LaunchPlan<'a>,
+    ) {
+        for (pos, entry) in self.resources.outputs.iter().enumerate() {
+            let RegisterTensor::QuantValues(relative) = entry else {
+                continue;
+            };
+            let global = context.tensors.get(&relative.id).unwrap().clone();
+            let output = super::quantized_output::QuantizedOutput::new(client, device, &global);
+            context
+                .handles
+                .register_handle(global.id, output.tensor.clone());
+            plan.rank = plan.rank.max(global.shape.rank());
+            self.handles[pos] = Some(HandleOutput::Owned {
+                global_id: global.id,
+                relative_id: relative.id,
+                precision: FuseType::I8,
+                handle: output.tensor,
+                global_shape: global.shape.clone(),
+                vectorization: 1,
+            });
+            self.handles[pos + 1] = Some(HandleOutput::QuantParams {
+                handle: output.scales,
+                global_shape: output.scales_shape,
+            });
+            self.globals[pos] = Some(global.clone());
+            self.globals[pos + 1] = Some(global);
         }
     }
 

@@ -6,3 +6,5 @@ pub mod settings;
 pub mod tile;
 
 pub mod trace;
+
+pub(crate) mod quantization;

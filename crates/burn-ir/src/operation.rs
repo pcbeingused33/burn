@@ -205,6 +205,8 @@ pub enum FloatOperationIr {
     IsInf(UnaryOpIr),
     /// Operation corresponding to [quantize](burn_backend::ops::QTensorOps::quantize).
     Quantize(QuantizeOpIr),
+    /// Calibrate and quantize at an explicit storage boundary.
+    QuantizeDynamic(UnaryOpIr),
     /// Operation corresponding to [dequantize](burn_backend::ops::QTensorOps::dequantize).
     Dequantize(DequantizeOpIr),
     /// Operation corresponding to [grid_sample_2d](burn_backend::ops::FloatTensorOps::float_grid_sample_2d).
@@ -3433,6 +3435,7 @@ impl FloatOperationIr {
                     .into_iter()
                     .chain(repr.qparams.global.iter()),
             ),
+            FloatOperationIr::QuantizeDynamic(repr) => Box::new([&repr.input].into_iter()),
             FloatOperationIr::Dequantize(repr) => Box::new([&repr.input].into_iter()),
             FloatOperationIr::IsNan(repr) => Box::new([&repr.input].into_iter()),
             FloatOperationIr::IsInf(repr) => Box::new([&repr.input].into_iter()),
@@ -3476,6 +3479,7 @@ impl FloatOperationIr {
             FloatOperationIr::Trunc(repr) => Box::new([&repr.out].into_iter()),
             FloatOperationIr::IntoInt(repr) => Box::new([&repr.out].into_iter()),
             FloatOperationIr::Quantize(repr) => Box::new([&repr.out].into_iter()),
+            FloatOperationIr::QuantizeDynamic(repr) => Box::new([&repr.out].into_iter()),
             FloatOperationIr::Dequantize(repr) => Box::new([&repr.out].into_iter()),
             FloatOperationIr::IsNan(repr) => Box::new([&repr.out].into_iter()),
             FloatOperationIr::IsInf(repr) => Box::new([&repr.out].into_iter()),
@@ -3558,6 +3562,9 @@ impl FloatOperationIr {
                 if let Some(global) = &mut repr.qparams.global {
                     global.mark_read_only(nodes, &mut output);
                 }
+            }
+            FloatOperationIr::QuantizeDynamic(repr) => {
+                repr.input.mark_read_only(nodes, &mut output)
             }
             FloatOperationIr::Dequantize(repr) => {
                 repr.input.mark_read_only(nodes, &mut output);
@@ -3693,6 +3700,7 @@ impl FloatOperationIr {
                 }
                 v.visit_tensor_mut(&mut repr.out);
             }
+            FloatOperationIr::QuantizeDynamic(repr) => repr.visit_mut(v),
             FloatOperationIr::Dequantize(repr) => {
                 v.visit_tensor_mut(&mut repr.input);
                 v.visit_tensor_mut(&mut repr.out);
@@ -5507,6 +5515,13 @@ activation_ir_tensor_access! {
     Softmax => [input],
     LogSoftmax => [input],
     Softmin => [input],
+}
+
+impl UnaryOpIr {
+    fn visit_mut(&mut self, visitor: &mut impl IrVisitorMut) {
+        visitor.visit_tensor_mut(&mut self.input);
+        visitor.visit_tensor_mut(&mut self.out);
+    }
 }
 
 #[cfg(test)]

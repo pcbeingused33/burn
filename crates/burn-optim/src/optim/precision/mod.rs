@@ -4,6 +4,7 @@ mod device_mapper;
 mod mappable;
 mod mapper;
 mod optimizer;
+mod path;
 mod state;
 mod storage_mapper;
 mod tensor_mappable;
@@ -13,3 +14,5 @@ pub(crate) use device_mapper::DeviceOptimizerStateMapper;
 pub use mappable::*;
 pub use mapper::*;
 pub(crate) use tensor_mappable::TensorMappable;
+
+pub use path::StatePath;

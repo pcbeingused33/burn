@@ -200,6 +200,12 @@ pub enum FuseOp {
         output: FuseArg,
         dim: usize,
     },
+    QuantizeDynamic {
+        input: FuseArg,
+        values: FuseArg,
+        scales: FuseArg,
+        block_size: usize,
+    },
     Dequantize {
         values: FuseArg,
         params: FuseArg,
@@ -299,6 +305,12 @@ impl Display for FuseOp {
                 }
                 write!(f, "], dim={dim})")
             }
+            FuseOp::QuantizeDynamic {
+                input,
+                values,
+                scales,
+                ..
+            } => write!(f, "{values}, {scales} = quantize_dynamic({input})"),
             FuseOp::Dequantize {
                 values,
                 params,
@@ -357,6 +369,7 @@ impl FuseOp {
             FuseOp::Gather { output, .. } => output.precision().into_elem(),
             FuseOp::Select { output, .. } => output.precision().into_elem(),
             FuseOp::Cat { output, .. } => output.precision().into_elem(),
+            FuseOp::QuantizeDynamic { input, .. } => input.precision().into_elem(),
             FuseOp::Dequantize { output, .. } => output.precision().into_elem(),
             FuseOp::Rem(op) => op.out.precision().into_elem(),
             FuseOp::Fmod(op) => op.out.precision().into_elem(),
@@ -814,6 +827,7 @@ impl FuseOp {
                 }
                 output.multi_block_variable(registers);
             }
+            FuseOp::QuantizeDynamic { input, .. } => input.multi_block_variable(registers),
             FuseOp::Dequantize {
                 values,
                 params,

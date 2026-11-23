@@ -929,6 +929,12 @@ impl RelativeOps for FloatOperationIr {
                 scheme: desc.scheme,
                 out: desc.out.to_relative(converter),
             }),
+            FloatOperationIr::QuantizeDynamic(desc) => {
+                FloatOperationIr::QuantizeDynamic(UnaryOpIr {
+                    input: desc.input.to_relative(converter),
+                    out: desc.out.to_relative(converter),
+                })
+            }
             FloatOperationIr::Dequantize(desc) => FloatOperationIr::Dequantize(DequantizeOpIr {
                 input: desc.input.to_relative(converter),
                 out: desc.out.to_relative(converter),

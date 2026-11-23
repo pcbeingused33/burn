@@ -24,7 +24,11 @@ impl Scoring {
     pub fn register(&mut self, op: &OperationIr) {
         self.num_writes += op.outputs().count();
         self.num_reads += op.inputs().count();
-        self.num_ops += 1;
+        // Dynamic quantization otherwise calibrates and encodes in separate launches.
+        self.num_ops += match op {
+            OperationIr::Float(_, burn_ir::FloatOperationIr::QuantizeDynamic(_)) => 2,
+            _ => 1,
+        };
     }
 
     /// Evaluates the efficiency of a fused trace by comparing its actual I/O
@@ -83,6 +87,10 @@ impl Scoring {
         let mut penalty = 0;
 
         for op in ops.iter() {
+            if matches!(op, FuseOp::QuantizeDynamic { .. }) {
+                num_io += 1;
+                continue;
+            }
             let FuseOp::Assign(args) = op else {
                 unreachable!()
             };

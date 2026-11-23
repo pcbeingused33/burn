@@ -270,7 +270,7 @@ impl<'a> VectorizationPlanner<'a> {
                         &mut plan.handle_inputs,
                         &mut plan.handle_outputs,
                         block_plan,
-                        u8::MAX as usize,
+                        quantization_width_limit(block),
                     );
                 }
                 VectorizationSetting::SmallerOrEqualThanPreviousBlock { block_pos } => {
@@ -480,6 +480,21 @@ fn vector_sizes_quants(
             panic!("Not yet supported")
         }
     };
+}
+
+fn quantization_width_limit(block: &FuseBlock) -> usize {
+    block
+        .writes
+        .values()
+        .flatten()
+        .filter_map(|op| match op {
+            crate::engine::codegen::ir::FuseOp::QuantizeDynamic { block_size, .. } => {
+                Some(*block_size)
+            }
+            _ => None,
+        })
+        .min()
+        .unwrap_or(u8::MAX as usize)
 }
 
 #[cfg(test)]

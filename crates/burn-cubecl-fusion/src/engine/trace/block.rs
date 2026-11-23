@@ -43,9 +43,18 @@ pub struct FuseBlockBuilder {
     // Output declared in this block alone.
     outputs: RegisteredTensors,
     pub outputs_unhandled: Vec<FuseArg>,
+    /// Keyed by output id, traversed in id order when assigning output bindings.
+    quantized_outputs: BTreeMap<TensorId, QuantizedWrite>,
     pub local_inputs: BTreeMap<TensorId, FuseArg>,
     /// The reference shape used by this block.
     pub shape_ref: Shape,
+}
+
+#[derive(Clone, Debug)]
+struct QuantizedWrite {
+    pub tensor: TensorIr,
+    pub input: FuseArg,
+    pub block_size: usize,
 }
 
 #[derive(Debug)]
@@ -68,9 +77,28 @@ impl FuseBlockBuilder {
             writes: Default::default(),
             outputs: Default::default(),
             outputs_unhandled: Default::default(),
+            quantized_outputs: Default::default(),
             local_inputs: Default::default(),
             shape_ref: Shape::new([]),
         }
+    }
+
+    pub fn output_quantized(
+        &mut self,
+        tensor: &TensorIr,
+        input: FuseArg,
+        block_size: usize,
+        resources: &mut FuseResources,
+    ) {
+        resources.outputs.insert_quant(tensor.clone());
+        self.quantized_outputs.insert(
+            tensor.id,
+            QuantizedWrite {
+                tensor: tensor.clone(),
+                input,
+                block_size,
+            },
+        );
     }
 
     /// Register an output tensor.
@@ -212,6 +240,10 @@ impl FuseBlockBuilder {
         tensor: &TensorIr,
         resources: &mut FuseResources,
     ) -> Option<QuantInput> {
+        // A quantized output is a rounding boundary. Reading it belongs to a later launch.
+        if resources.outputs.get_index_quant(tensor.id).is_some() {
+            return None;
+        }
         if resources.indexed.contains_key(&tensor.id) {
             return None;
         }
@@ -436,6 +468,27 @@ impl FuseBlockBuilder {
             }
         }
 
+        for (
+            id,
+            QuantizedWrite {
+                tensor,
+                input,
+                block_size,
+            },
+        ) in &self.quantized_outputs
+        {
+            let (values, scales) = outputs.insert_quant(tensor.clone());
+            writes.insert(
+                *id,
+                vec![FuseOp::QuantizeDynamic {
+                    input: input.clone(),
+                    values: FuseArg::Output(values, FuseType::I8, LayoutInfo::SameAsRef),
+                    scales: FuseArg::Output(scales, FuseType::F32, LayoutInfo::Unknown),
+                    block_size: *block_size,
+                }],
+            );
+        }
+
         FuseBlock {
             settings: self.settings,
             ops,
@@ -457,6 +510,9 @@ impl FuseBlockBuilder {
         buffers: &mut Vec<TensorId>,
     ) -> RegisteredTensors {
         let mut result = RegisteredTensors::default();
+        for output in self.quantized_outputs.values() {
+            result.insert_quant(output.tensor.clone());
+        }
 
         // All tensors where their latest representation is not read write should be written to since they
         // are going to be used after the fused kernel by other operations.

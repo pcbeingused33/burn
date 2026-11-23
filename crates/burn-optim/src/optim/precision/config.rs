@@ -35,7 +35,7 @@ impl OptimizerPrecision {
 
 impl OptimizerPrecision {
     /// Use a custom storage mapper to choose representations for individual state components.
-    /// The mapper receives stable component-qualified leaf names; it must preserve shape and device.
+    /// The mapper receives complete record field paths; it must preserve shape and device.
     /// A fresh clone of the mapper is used per parameter update; persistent metadata belongs
     /// in the returned tensor. This replaces `state`. Checkpoints retain the encoded tensor representation. Supply the same mapper when resuming.
     pub fn wrap_with_storage<O, M>(self, optimizer: O, storage: M) -> impl Optimizer

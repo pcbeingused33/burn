@@ -65,25 +65,8 @@ fn is_scalar(ident: &str) -> bool {
 fn classify(ty: &Type) -> Result<FieldKind, syn::Error> {
     Ok(match head_ident(ty).as_deref() {
         Some("Tensor") => FieldKind::Tensor,
-        Some("Vec") => match single_generic_arg(ty) {
-            Some(inner) if head_ident(&inner).as_deref() == Some("Tensor") => {
-                FieldKind::VecTensor(inner)
-            }
-            _ => {
-                return Err(syn::Error::new_spanned(
-                    ty,
-                    "RecordState only supports `Vec<Tensor<D>>` for sequence fields.",
-                ));
-            }
-        },
-        Some("Option") => match single_generic_arg(ty) {
-            Some(inner) => match head_ident(&inner).as_deref() {
-                Some("Tensor") => FieldKind::OptionTensor(inner),
-                Some(ident) if is_scalar(ident) => FieldKind::OptionScalar(inner),
-                _ => FieldKind::OptionNested(inner),
-            },
-            None => FieldKind::Nested,
-        },
+        Some("Vec") => sequence_kind(ty)?,
+        Some("Option") => optional_kind(single_generic_arg(ty)),
         Some(ident) if is_scalar(ident) => FieldKind::Scalar,
         _ => FieldKind::Nested,
     })
@@ -108,23 +91,19 @@ fn try_derive_impl(ast: &DeriveInput) -> Result<proc_macro::TokenStream, syn::Er
     let name = &ast.ident;
     let (impl_generics, ty_generics, where_clause) = ast.generics.split_for_impl();
 
-    let fields = match &ast.data {
-        Data::Struct(data) => match &data.fields {
-            Fields::Named(named) => &named.named,
-            other => {
-                return Err(syn::Error::new_spanned(
-                    other,
-                    "RecordState can only be derived for structs with named fields.",
-                ));
-            }
-        },
-        _ => {
-            return Err(syn::Error::new_spanned(
-                name,
-                "RecordState can only be derived for structs.",
-            ));
-        }
+    let Data::Struct(data) = &ast.data else {
+        return Err(syn::Error::new_spanned(
+            name,
+            "RecordState can only be derived for structs.",
+        ));
     };
+    let Fields::Named(fields) = &data.fields else {
+        return Err(syn::Error::new_spanned(
+            &data.fields,
+            "RecordState can only be derived for structs with named fields.",
+        ));
+    };
+    let fields = &fields.named;
 
     let mut flatten = Vec::new();
     let mut unflatten = Vec::new();
@@ -136,114 +115,17 @@ fn try_derive_impl(ast: &DeriveInput) -> Result<proc_macro::TokenStream, syn::Er
         let ty = &field.ty;
         ctor.push(quote! { #ident });
 
-        match classify(ty)? {
-            FieldKind::Tensor => {
-                flatten.push(quote! {
-                    out.push_tensor(prefix, #leaf, self.#ident.clone().into_data());
-                });
-                let tensor = load_tensor(ty, quote! { src.take_tensor(prefix, #leaf)? });
-                unflatten.push(quote! {
-                    let #ident = #tensor;
-                });
-            }
-            FieldKind::OptionTensor(inner) => {
-                flatten.push(quote! {
-                    if let Some(value) = &self.#ident {
-                        out.push_tensor(prefix, #leaf, value.clone().into_data());
-                    }
-                });
-                let tensor = load_tensor(&inner, quote! { data });
-                unflatten.push(quote! {
-                    let #ident = src
-                        .take_tensor(prefix, #leaf)
-                        .map(|data| #tensor);
-                });
-            }
-            FieldKind::VecTensor(inner) => {
-                flatten.push(quote! {
-                    out.push_scalar(
-                        prefix,
-                        concat!(#leaf, ".len"),
-                        burn_pack::Scalar::from(self.#ident.len()),
-                    );
-                    for (__index, __value) in self.#ident.iter().enumerate() {
-                        let __leaf = crate::join_index(#leaf, __index);
-                        out.push_tensor(prefix, &__leaf, __value.clone().into_data());
-                    }
-                });
-                let tensor = load_tensor(&inner, quote! { src.take_tensor(prefix, &__leaf)? });
-                unflatten.push(quote! {
-                    let #ident = {
-                        let __len = <usize as ::core::convert::TryFrom<burn_pack::Scalar>>::try_from(
-                            src.take_scalar(prefix, concat!(#leaf, ".len"))?,
-                        )
-                        .ok()?;
-                        let mut __items = ::alloc::vec::Vec::with_capacity(__len);
-                        for __index in 0..__len {
-                            let __leaf = crate::join_index(#leaf, __index);
-                            __items.push(#tensor);
-                        }
-                        __items
-                    };
-                });
-            }
-            FieldKind::Scalar => {
-                flatten.push(quote! {
-                    out.push_scalar(prefix, #leaf, burn_pack::Scalar::from(self.#ident));
-                });
-                unflatten.push(quote! {
-                    let #ident = <#ty as ::core::convert::TryFrom<burn_pack::Scalar>>::try_from(
-                        src.take_scalar(prefix, #leaf)?,
-                    )
-                    .ok()?;
-                });
-            }
-            FieldKind::OptionScalar(inner) => {
-                flatten.push(quote! {
-                    if let Some(value) = self.#ident {
-                        out.push_scalar(prefix, #leaf, burn_pack::Scalar::from(value));
-                    }
-                });
-                unflatten.push(quote! {
-                    let #ident: Option<#inner> = src.take_scalar(prefix, #leaf).and_then(|__s| {
-                        <#inner as ::core::convert::TryFrom<burn_pack::Scalar>>::try_from(__s).ok()
-                    });
-                });
-            }
-            FieldKind::Nested => {
-                flatten.push(quote! {
-                    {
-                        let __path = crate::join_path(prefix, #leaf);
-                        crate::RecordState::state_flatten(&self.#ident, &__path, out);
-                    }
-                });
-                unflatten.push(quote! {
-                    let #ident = {
-                        let __path = crate::join_path(prefix, #leaf);
-                        <#ty as crate::RecordState>::state_unflatten(&__path, src, device)?
-                    };
-                });
-            }
-            FieldKind::OptionNested(inner) => {
-                flatten.push(quote! {
-                    if let Some(value) = &self.#ident {
-                        out.push_scalar(prefix, #leaf, burn_pack::Scalar::from(true));
-                        let __path = crate::join_path(prefix, #leaf);
-                        crate::RecordState::state_flatten(value, &__path, out);
-                    }
-                });
-                unflatten.push(quote! {
-                    let #ident = {
-                        let __path = crate::join_path(prefix, #leaf);
-                        if src.take_scalar(prefix, #leaf) == Some(burn_pack::Scalar::Bool(true)) || src.has_under(&__path) {
-                            <#inner as crate::RecordState>::state_unflatten(&__path, src, device)
-                        } else {
-                            None
-                        }
-                    };
-                });
-            }
-        }
+        let tokens = match classify(ty)? {
+            FieldKind::Tensor => tensor_tokens(ident, &leaf, ty),
+            FieldKind::OptionTensor(inner) => optional_tensor_tokens(ident, &leaf, &inner),
+            FieldKind::VecTensor(inner) => tensor_sequence_tokens(ident, &leaf, &inner),
+            FieldKind::Scalar => scalar_tokens(ident, &leaf, ty),
+            FieldKind::OptionScalar(inner) => optional_scalar_tokens(ident, &leaf, &inner),
+            FieldKind::Nested => nested_tokens(ident, &leaf, ty),
+            FieldKind::OptionNested(inner) => optional_nested_tokens(ident, &leaf, &inner),
+        };
+        flatten.push(tokens.flatten);
+        unflatten.push(tokens.unflatten);
     }
 
     Ok(quote! {
@@ -263,4 +145,152 @@ fn try_derive_impl(ast: &DeriveInput) -> Result<proc_macro::TokenStream, syn::Er
         }
     }
     .into())
+}
+
+struct FieldTokens {
+    pub flatten: proc_macro2::TokenStream,
+    pub unflatten: proc_macro2::TokenStream,
+}
+
+fn tensor_tokens(ident: &syn::Ident, leaf: &str, ty: &Type) -> FieldTokens {
+    let flatten = quote! {
+        out.push_tensor(prefix, #leaf, self.#ident.clone().into_data());
+    };
+    let tensor = load_tensor(ty, quote! { src.take_tensor(prefix, #leaf)? });
+    let unflatten = quote! {
+        let #ident = #tensor;
+    };
+    FieldTokens { flatten, unflatten }
+}
+
+fn optional_tensor_tokens(ident: &syn::Ident, leaf: &str, inner: &Type) -> FieldTokens {
+    let flatten = quote! {
+        if let Some(value) = &self.#ident {
+            out.push_tensor(prefix, #leaf, value.clone().into_data());
+        }
+    };
+    let tensor = load_tensor(inner, quote! { data });
+    let unflatten = quote! {
+        let #ident = src
+            .take_tensor(prefix, #leaf)
+            .map(|data| #tensor);
+    };
+    FieldTokens { flatten, unflatten }
+}
+
+fn tensor_sequence_tokens(ident: &syn::Ident, leaf: &str, inner: &Type) -> FieldTokens {
+    let flatten = quote! {
+        out.push_scalar(
+            prefix,
+            concat!(#leaf, ".len"),
+            burn_pack::Scalar::from(self.#ident.len()),
+        );
+        for (__index, __value) in self.#ident.iter().enumerate() {
+            let __leaf = crate::join_index(#leaf, __index);
+            out.push_tensor(prefix, &__leaf, __value.clone().into_data());
+        }
+    };
+    let tensor = load_tensor(inner, quote! { src.take_tensor(prefix, &__leaf)? });
+    let unflatten = quote! {
+        let #ident = {
+            let __len = <usize as ::core::convert::TryFrom<burn_pack::Scalar>>::try_from(
+                src.take_scalar(prefix, concat!(#leaf, ".len"))?,
+            )
+            .ok()?;
+            let mut __items = ::alloc::vec::Vec::with_capacity(__len);
+            for __index in 0..__len {
+                let __leaf = crate::join_index(#leaf, __index);
+                __items.push(#tensor);
+            }
+            __items
+        };
+    };
+    FieldTokens { flatten, unflatten }
+}
+
+fn scalar_tokens(ident: &syn::Ident, leaf: &str, ty: &Type) -> FieldTokens {
+    let flatten = quote! {
+        out.push_scalar(prefix, #leaf, burn_pack::Scalar::from(self.#ident));
+    };
+    let unflatten = quote! {
+        let #ident = <#ty as ::core::convert::TryFrom<burn_pack::Scalar>>::try_from(
+            src.take_scalar(prefix, #leaf)?,
+        )
+        .ok()?;
+    };
+    FieldTokens { flatten, unflatten }
+}
+
+fn optional_scalar_tokens(ident: &syn::Ident, leaf: &str, inner: &Type) -> FieldTokens {
+    let flatten = quote! {
+        if let Some(value) = self.#ident {
+            out.push_scalar(prefix, #leaf, burn_pack::Scalar::from(value));
+        }
+    };
+    let unflatten = quote! {
+        let #ident: Option<#inner> = src.take_scalar(prefix, #leaf).and_then(|__s| {
+            <#inner as ::core::convert::TryFrom<burn_pack::Scalar>>::try_from(__s).ok()
+        });
+    };
+    FieldTokens { flatten, unflatten }
+}
+
+fn nested_tokens(ident: &syn::Ident, leaf: &str, ty: &Type) -> FieldTokens {
+    let flatten = quote! {
+        {
+            let __path = crate::join_path(prefix, #leaf);
+            crate::RecordState::state_flatten(&self.#ident, &__path, out);
+        }
+    };
+    let unflatten = quote! {
+        let #ident = {
+            let __path = crate::join_path(prefix, #leaf);
+            <#ty as crate::RecordState>::state_unflatten(&__path, src, device)?
+        };
+    };
+    FieldTokens { flatten, unflatten }
+}
+
+fn optional_nested_tokens(ident: &syn::Ident, leaf: &str, inner: &Type) -> FieldTokens {
+    let flatten = quote! {
+        if let Some(value) = &self.#ident {
+            out.push_scalar(prefix, #leaf, burn_pack::Scalar::from(true));
+            let __path = crate::join_path(prefix, #leaf);
+            crate::RecordState::state_flatten(value, &__path, out);
+        }
+    };
+    let unflatten = quote! {
+        let #ident = {
+            let __path = crate::join_path(prefix, #leaf);
+            if src.take_scalar(prefix, #leaf) == Some(burn_pack::Scalar::Bool(true)) || src.has_under(&__path) {
+                <#inner as crate::RecordState>::state_unflatten(&__path, src, device)
+            } else {
+                None
+            }
+        };
+    };
+    FieldTokens { flatten, unflatten }
+}
+
+fn sequence_kind(ty: &Type) -> Result<FieldKind, syn::Error> {
+    match single_generic_arg(ty) {
+        Some(inner) if head_ident(&inner).as_deref() == Some("Tensor") => {
+            Ok(FieldKind::VecTensor(inner))
+        }
+        _ => Err(syn::Error::new_spanned(
+            ty,
+            "RecordState only supports `Vec<Tensor<D>>` for sequence fields.",
+        )),
+    }
+}
+
+fn optional_kind(inner: Option<Type>) -> FieldKind {
+    let Some(inner) = inner else {
+        return FieldKind::Nested;
+    };
+    match head_ident(&inner).as_deref() {
+        Some("Tensor") => FieldKind::OptionTensor(inner),
+        Some(ident) if is_scalar(ident) => FieldKind::OptionScalar(inner),
+        _ => FieldKind::OptionNested(inner),
+    }
 }

@@ -217,6 +217,10 @@ fn register_outputs(
 ) {
     for item in handle_outputs {
         match item {
+            HandleOutput::QuantParams {
+                handle,
+                global_shape,
+            } => register_quant_params(handle, global_shape, outputs),
             HandleOutput::Alias {
                 input_pos,
                 precision,
@@ -275,6 +279,20 @@ fn register_outputs(
             }
         }
     }
+}
+
+fn register_quant_params(
+    handle: CubeFusionHandle,
+    shape: burn_std::Shape,
+    outputs: &mut GlobalArgsLaunch,
+) {
+    let address_type = handle.required_address_type();
+    outputs.tensors.push(GlobalTensorArg::new(
+        handle.into_tensor_arg(shape),
+        crate::engine::codegen::ir::FuseType::F32.into_type(1),
+        false,
+        address_type,
+    ));
 }
 
 fn register_scalars<'h>(

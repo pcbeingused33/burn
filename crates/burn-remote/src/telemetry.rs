@@ -178,7 +178,7 @@ fn classify_float(op: &burn_ir::FloatOperationIr) -> OpClass {
     match op {
         F::Matmul(_) => OpClass::Matmul,
         F::Random(_) => OpClass::Random,
-        F::IntoInt(_) | F::Quantize(_) | F::Dequantize(_) => OpClass::Cast,
+        F::IntoInt(_) | F::Quantize(_) | F::QuantizeDynamic(_) | F::Dequantize(_) => OpClass::Cast,
         _ => OpClass::Elementwise,
     }
 }

@@ -6,3 +6,5 @@ pub mod view;
 
 mod base;
 pub use base::*;
+
+mod quantization;

@@ -36,6 +36,27 @@ impl TraceFuser {
         }
     }
 
+    pub(crate) fn set_quantization_settings(
+        &mut self,
+        settings: FuseSettings,
+        shape: &Shape,
+    ) -> bool {
+        if !self.blocks_previous.is_empty()
+            || !self.resources.views.is_empty()
+            || self
+                .resources
+                .outputs
+                .iter()
+                .filter_map(|entry| entry.as_normal_tensor())
+                .any(|(tensor, _)| &tensor.shape != shape)
+        {
+            return false;
+        }
+        self.settings = settings;
+        self.block_current.settings = settings;
+        true
+    }
+
     /// Get the number of blocks that are closed.
     pub fn num_previous_blocks(&self) -> usize {
         self.blocks_previous.len()
@@ -222,6 +243,11 @@ impl TraceFuser {
     pub fn input_quantized(&mut self, tensor: &TensorIr) -> Option<QuantInput> {
         self.resources.outputs.update(tensor);
         self.block_current.input_quant(tensor, &mut self.resources)
+    }
+
+    pub fn output_quantized(&mut self, tensor: &TensorIr, input: FuseArg, block_size: usize) {
+        self.block_current
+            .output_quantized(tensor, input, block_size, &mut self.resources);
     }
 
     /// Register an output tensor.

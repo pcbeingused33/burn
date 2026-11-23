@@ -149,6 +149,11 @@ pub struct HandleOutputAliasDebugInfo {
 #[derive(Debug, Clone)]
 #[allow(clippy::large_enum_variant)]
 pub enum HandleOutput {
+    /// A scales view into its quantized output's allocation; it owns no separate tensor id.
+    QuantParams {
+        handle: CubeFusionHandle,
+        global_shape: Shape,
+    },
     /// An output that reuses the memory of an input tensor (In-place).
     Alias {
         /// Index of the input handle being aliased.

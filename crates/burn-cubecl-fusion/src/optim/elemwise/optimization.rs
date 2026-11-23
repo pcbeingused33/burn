@@ -6,7 +6,7 @@ use crate::{
             DynSize,
             io::num_elements,
             ir::{
-                FuseArg, FuseBlockConfig, GlobalArgs, GlobalArgsLaunch, RefLayout,
+                FuseArg, FuseBlockConfig, FuseOp, GlobalArgs, GlobalArgsLaunch, RefLayout,
                 multi_block_variables_init,
             },
             kernel::{fuse_on_write, init_locals},
@@ -98,7 +98,17 @@ impl TraceRunner for ElemwiseRunner {
             RefLayout::Virtual(_) => inputs.shape_ref(&config.ref_layout, config.rank),
         };
         let working_units = shape.iter().product::<usize>() / config.width;
-        let cube_dim = CubeDim::new(client, working_units);
+        if working_units == 0 {
+            return Ok(());
+        }
+        let quantization_block = config.ops.iter().find_map(|op| match op {
+            FuseOp::QuantizeDynamic { block_size, .. } => Some(*block_size),
+            _ => None,
+        });
+        let cube_dim = match quantization_block {
+            Some(block_size) => quantized_cube_dim(&shape, block_size, config.width),
+            None => CubeDim::new(client, working_units),
+        };
         let cube_count = calculate_cube_count_elemwise(client, working_units, cube_dim);
         let address_type = inputs
             .required_address_type()
@@ -118,6 +128,17 @@ impl TraceRunner for ElemwiseRunner {
 
         Ok(())
     }
+}
+
+fn quantized_cube_dim(shape: &[usize], block_size: usize, width: usize) -> CubeDim {
+    assert!(
+        shape
+            .last()
+            .is_some_and(|size| size.is_multiple_of(block_size)),
+        "QuantizeDynamic: shape {shape:?} must be divisible by block size {block_size}"
+    );
+    assert!(block_size.is_multiple_of(width));
+    CubeDim::new_1d((block_size / width) as u32)
 }
 
 #[cube(launch_unchecked, address_type = "dynamic")]

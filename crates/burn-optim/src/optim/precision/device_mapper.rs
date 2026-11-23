@@ -10,7 +10,11 @@ impl<'a> DeviceOptimizerStateMapper<'a> {
     }
 }
 impl OptimizerStateMapper for DeviceOptimizerStateMapper<'_> {
-    fn map<const D: usize>(&mut self, tensor: Tensor<D>, _name: &str) -> Tensor<D> {
+    fn map<const D: usize>(
+        &mut self,
+        tensor: Tensor<D>,
+        _path: &crate::StatePath<'_>,
+    ) -> Tensor<D> {
         tensor.to_device(self.device)
     }
 }

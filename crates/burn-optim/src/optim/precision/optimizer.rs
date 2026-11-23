@@ -267,10 +267,15 @@ mod tests {
     #[derive(Clone)]
     struct MomentStorageMapper;
     impl OptimizerStateMapper for MomentStorageMapper {
-        fn map<const D: usize>(&mut self, tensor: Tensor<D>, name: &str) -> Tensor<D> {
-            match name {
-                "AdaptiveMomentumState.moment_1" => tensor.cast(FloatDType::BF16),
-                _ => tensor,
+        fn map<const D: usize>(
+            &mut self,
+            tensor: Tensor<D>,
+            path: &crate::StatePath<'_>,
+        ) -> Tensor<D> {
+            if path.matches(&["momentum", "moment_1"]) {
+                tensor.cast(FloatDType::BF16)
+            } else {
+                tensor
             }
         }
     }

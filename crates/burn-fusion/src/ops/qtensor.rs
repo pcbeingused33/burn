@@ -10,7 +10,7 @@ use burn_backend::{
 use burn_ir::{
     BaseOperationIr, DequantizeOpIr, FlipOpIr, FloatOperationIr, GatherOpIr, HandleContainer,
     MatmulOpIr, OperationIr, OperationOutput, PermuteOpIr, QuantizationParametersIr, QuantizeOpIr,
-    SelectOpIr, ShapeOpIr, SliceOpIr, SwapDimsOpIr,
+    SelectOpIr, ShapeOpIr, SliceOpIr, SwapDimsOpIr, TensorIr, TensorStatus, UnaryOpIr,
 };
 
 use crate::{
@@ -82,6 +82,51 @@ impl<B: FusionBackend> QTensorOps<Self> for Fusion<B> {
                 streams,
                 OperationIr::Float(desc.tensor.dtype, FloatOperationIr::Quantize(desc.clone())),
                 QuantizeOp::<B>::new(desc),
+            )
+            .output()
+    }
+
+    fn quantize_dynamic(tensor: FloatTensor<Self>, scheme: &QuantScheme) -> QuantizedTensor<Self> {
+        #[derive(new, Debug)]
+        struct QuantizeDynamicOp<B: FusionBackend> {
+            desc: UnaryOpIr,
+            _b: PhantomData<B>,
+        }
+
+        impl<B: FusionBackend> Operation<B::FusionRuntime> for QuantizeDynamicOp<B> {
+            fn execute(
+                &self,
+                handles: &mut HandleContainer<B::Handle>,
+            ) -> Result<(), ExecutionError> {
+                let DType::QFloat(scheme) = self.desc.out.dtype else {
+                    unreachable!("dynamic quantization requires a quantized output")
+                };
+                let input = handles.get_float_tensor::<B>(&self.desc.input);
+                let output = B::quantize_dynamic(input, &scheme);
+                handles.register_quantized_tensor::<B>(&self.desc.out.id, output);
+                Ok(())
+            }
+        }
+
+        let client = tensor.client.clone();
+        let out = TensorIr {
+            id: client.create_empty_handle(),
+            shape: tensor.shape.clone(),
+            dtype: DType::QFloat(*scheme),
+            status: TensorStatus::NotInit,
+        };
+        let desc = UnaryOpIr {
+            input: tensor.into_ir(),
+            out,
+        };
+        client
+            .register(
+                StreamId::current(),
+                OperationIr::Float(
+                    desc.input.dtype,
+                    FloatOperationIr::QuantizeDynamic(desc.clone()),
+                ),
+                QuantizeDynamicOp::<B>::new(desc),
             )
             .output()
     }

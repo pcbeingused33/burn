@@ -306,6 +306,14 @@ fn fuse(
                 output,
                 dim,
             } => concat::<E, N>(inputs, outputs, locals, pos, dim, tensors, output, config),
+            FuseOp::QuantizeDynamic {
+                input,
+                values,
+                scales,
+                block_size,
+            } => crate::engine::codegen::quantization::cube_quantize_dynamic::<N>(
+                inputs, outputs, locals, pos, input, values, scales, block_size, config,
+            ),
             FuseOp::Dequantize {
                 values,
                 params,

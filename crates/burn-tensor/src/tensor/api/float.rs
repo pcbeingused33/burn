@@ -494,7 +494,13 @@ $$\text{erf}\(x\) = \frac{2}{\sqrt{\pi}} \int_0^x e^{-t^2} dt$$
     ///
     /// # Notes
     /// This uses [min-max calibration](crate::quantization::Calibration::MinMax).
+    ///
+    /// # Panics
+    ///
+    /// If a block has more dimensions than the tensor, a zero extent, or an extent that does
+    /// not divide its corresponding tensor dimension.
     pub fn quantize_dynamic(self, scheme: &QuantScheme) -> Tensor<D> {
+        check!(TensorCheck::quantize_dynamic(&self.shape(), scheme));
         Tensor::new(quantize_dynamic_impl(self.primitive, scheme))
     }
 

@@ -38,6 +38,9 @@ pub struct TraceOperationFuser {
     /// Whether an operation that indexes its inputs through the reference layout was fused
     /// into the current block, which fixes the reference to that operation's output shape.
     reference_fixed: bool,
+    quantization_block_size: Option<usize>,
+    quantization_block_limit: usize,
+    quantization_shared_memory_left: usize,
     status: FuserStatus,
     pub(crate) num_ops: usize,
     pub(crate) num_views: usize,
@@ -173,6 +176,9 @@ impl OperationFuser<FuseTrace> for TraceOperationFuser {
         self.fuser = TryTraceFuser::new(self.max_bindings, self.settings);
         self.current_output_shape = Shape::new([]);
         self.reference_fixed = false;
+        self.quantization_block_size = None;
+        self.quantization_block_limit = 0;
+        self.quantization_shared_memory_left = 0;
     }
 
     fn status(&self) -> FuserStatus {
@@ -205,7 +211,31 @@ impl TraceOperationFuser {
             max_bindings,
             current_output_shape: Shape::new([]),
             reference_fixed: false,
+            quantization_block_size: None,
+            quantization_block_limit: 0,
+            quantization_shared_memory_left: 0,
             status: FuserStatus::Open,
+        }
+    }
+
+    /// Pin an elementwise trace to one contiguous cube per quantization block.
+    pub(crate) fn enable_quantization(&mut self, block_limit: usize, shared_memory_limit: usize) {
+        let mut settings = self.settings;
+        settings.broadcast = false;
+        settings.output_shape_updates = false;
+        settings.vectorization = super::settings::VectorizationSetting::Activated;
+        settings.ref_layout = super::settings::RefLayoutSetting::OnlyContiguous;
+        settings.choose_output_layout = false;
+        if self
+            .fuser
+            .fuser
+            .set_quantization_settings(settings, &self.current_output_shape)
+        {
+            self.settings = settings;
+            if self.quantization_block_limit == 0 {
+                self.quantization_shared_memory_left = shared_memory_limit;
+            }
+            self.quantization_block_limit = block_limit;
         }
     }
 
@@ -277,6 +307,9 @@ impl TraceOperationFuser {
         let current_output_shape =
             core::mem::replace(&mut self.current_output_shape, Shape::new([]));
         self.reference_fixed = false;
+        self.quantization_block_size = None;
+        self.quantization_block_limit = 0;
+        self.quantization_shared_memory_left = 0;
 
         self.fuser.fuser.next_block(current_output_shape, settings);
 
@@ -534,6 +567,7 @@ impl TraceOperationFuser {
             FloatOperationIr::Recip(desc) => self.fuse_unary_ops(desc, |input, out| {
                 FuseOp::Recip(UnaryFuseArgs { input, out })
             }),
+            FloatOperationIr::QuantizeDynamic(desc) => self.fuse_quantize_dynamic(desc),
             FloatOperationIr::Dequantize(desc) => {
                 if !self.output_is_compatible(&desc.out) {
                     return false;
@@ -568,6 +602,36 @@ impl TraceOperationFuser {
             }
             _ => false,
         }
+    }
+
+    fn fuse_quantize_dynamic(&mut self, desc: &UnaryOpIr) -> bool {
+        let Some(block_size) = super::quantization::block_size(desc, self.quantization_block_limit)
+        else {
+            return false;
+        };
+        if self
+            .quantization_block_size
+            .is_some_and(|size| size != block_size)
+            || !self.output_is_compatible(&desc.input)
+        {
+            return false;
+        }
+        // Reserve for scalar execution; vectorization can only reduce scratch usage.
+        let shared_memory = block_size * size_of::<f32>();
+        if shared_memory > self.quantization_shared_memory_left {
+            return false;
+        }
+        self.quantization_block_size = Some(block_size);
+        self.reference_fixed = true;
+        let fused = self.fuser.fuse(|build| {
+            let input = build.input(&desc.input)?;
+            build.output_quantized(&desc.out, input, block_size);
+            Some(())
+        });
+        if fused {
+            self.quantization_shared_memory_left -= shared_memory;
+        }
+        fused
     }
 
     fn fuse_int(&mut self, ops: &IntOperationIr) -> bool {

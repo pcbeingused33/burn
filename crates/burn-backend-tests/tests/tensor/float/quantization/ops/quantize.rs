@@ -22,6 +22,21 @@ fn get_q_params(data: TensorData) -> DecodedScales {
 }
 
 #[test]
+fn should_quantize_empty_blocks() {
+    let device = Default::default();
+    let scheme = QuantScheme::default()
+        .with_value(QuantValue::Q8S)
+        .with_store(QuantStore::Native)
+        .per_block([32], ScaleDtype::F32);
+    let output = TestTensor::<2>::zeros([0, 32], &device)
+        .quantize_dynamic(&scheme)
+        .dequantize();
+    output
+        .into_data()
+        .assert_eq(&TensorData::new(Vec::<f32>::new(), [0, 32]), false);
+}
+
+#[test]
 fn should_support_quantize_symmetric_int8() {
     // Strict equality was based on full precision
     if !matches!(FloatElem::dtype(), DType::F32) {
@@ -390,7 +405,9 @@ fn should_quantize_symmetric_per_block_int8_after_transpose_32x64() {
         .scheme
         .with_value(QuantValue::Q8S)
         .per_block([32], ScaleDtype::F32);
-    should_quantize_after_transpose(tensor, scheme);
+    for store in [QuantStore::Native, QuantStore::PackedU32(0)] {
+        should_quantize_after_transpose(tensor.clone(), scheme.with_store(store));
+    }
 }
 
 #[test]

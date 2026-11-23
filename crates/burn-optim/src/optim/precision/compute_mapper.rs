@@ -10,7 +10,11 @@ impl ComputeOptimizerStateMapper {
     }
 }
 impl OptimizerStateMapper for ComputeOptimizerStateMapper {
-    fn map<const D: usize>(&mut self, tensor: Tensor<D>, _name: &str) -> Tensor<D> {
+    fn map<const D: usize>(
+        &mut self,
+        tensor: Tensor<D>,
+        _path: &crate::StatePath<'_>,
+    ) -> Tensor<D> {
         tensor.cast(self.dtype)
     }
 }
@@ -29,10 +33,14 @@ mod tests {
         steps: usize,
     }
     impl StateMappable for MixedRankState {
-        fn map_tensors<M: OptimizerStateMapper>(self, mapper: &mut M) -> Self {
+        fn map_tensors_at<M: OptimizerStateMapper>(
+            self,
+            mapper: &mut M,
+            path: &crate::StatePath<'_>,
+        ) -> Self {
             Self {
-                vector: mapper.map(self.vector, "MixedRankState.vector"),
-                matrix: mapper.map(self.matrix, "MixedRankState.matrix"),
+                vector: mapper.map(self.vector, &path.field("vector")),
+                matrix: mapper.map(self.matrix, &path.field("matrix")),
                 steps: self.steps,
             }
         }
